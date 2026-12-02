@@ -750,14 +750,18 @@ doc_at: `@doc` or `@moduledoc` and its heredoc text, the closing line's
 indentation taken off every line.
 
     doc_at(text_bytes("@doc \"\"\"\nhi\n\"\"\"\n"), 16, 0)[0] #=> [:doc, 0, 15, [false, "hi"]]
+    doc_at(text_bytes("@waive B0002"), 12, 0)[0] #=> [:waive, 0, 6, nil]
 """
 def doc_at(b, n, start)
   we = run_end(b, n, start + 1, ident_continue?)
   word = text_of(b, start + 1, we)
+  if word == "waive"
+    return [[:waive, start, we, nil], we]
+  end
   if word != "doc" and word != "moduledoc"
     raise(
       :lex,
-      "unexpected `@#{word}`: blue's attributes are `@doc` and `@moduledoc`"
+      "unexpected `@#{word}`: blue's attributes are `@doc`, `@moduledoc` and `@waive`"
     )
   end
   p = run_end(b, n, we, (c) -> c == 32 or c == 9)
@@ -1023,6 +1027,9 @@ def program(p, i, acc)
       )
     end
     patterned(widened(map(guard_walk, tried_forms)))
+  elsif t[0] == :waive
+    got_form = waived(p, j)
+    program(p, got_form[1], cons(got_form[0], acc))
   elsif t[0] == :doc
     got_form = documentation(p, j, acc == [])
     form = got_form[0]
@@ -1076,6 +1083,56 @@ def documentation(p, i, opening)
       raise(:parse, "`@doc` documents a definition")
     end
     [[t[1], v[1], v[2], v[3]], k]
+  end
+end
+
+@doc """
+waived: The form below a `@waive` attribute, as `doc::strip` leaves it: the
+attribute is dropped, and the form takes the attribute's start.
+
+    waived({toks: lex("@waive B0002, \"r\"\nx = 1"), last: 8, r: reading}, 0)[0][0] #=> 0
+"""
+def waived(p, i)
+  t = tok(p, i)
+  if tok(p, i + 1)[0] != :ident
+    raise(:parse, "a waiver is `@waive CODE, \"why\"`")
+  end
+  j = waive_texts(p, i + 2, 0)
+  end_of_statement(p, j, [])
+  k = skip_newlines(p, j)
+  nt = tok(p, k)
+  if nt[0] == :eof
+    raise(:parse, "`@waive` waives the form below it, and none follows")
+  end
+  got = if nt[0] == :waive
+    waived(p, k)
+  elsif nt[0] == :doc
+    documentation(p, k, false)
+  else
+    got_n = top_statement(p, k)
+    end_of_statement(p, got_n[1], [])
+    [lower_one(p[:r], got_n[0]), got_n[1]]
+  end
+  v = got[0]
+  [[t[1], v[1], v[2], v[3]], got[1]]
+end
+
+@doc """
+waive_texts: Where a waiver's reason and optional end day stop, from the
+comma after its code at i.
+
+    waive_texts({toks: lex(", \"r\""), last: 2}, 0, 0) #=> 2
+"""
+def waive_texts(p, i, n)
+  if tok(p, i)[0] == :comma and n < 2
+    if tok(p, i + 1)[0] != :str
+      raise(:parse, "a waiver's reason and end day are strings")
+    end
+    waive_texts(p, i + 2, n + 1)
+  elsif n == 0
+    raise(:parse, "a waiver is `@waive CODE, \"why\"`")
+  else
+    i
   end
 end
 
@@ -2161,7 +2218,7 @@ def index(p, start, object, i)
 end
 
 @doc """
-send: `recv.name` or `recv.name(args)` from the `.` at i.
+send: the field read `recv.name` from the `.` at i; `recv.name(args)` reads two ways, so it is refused (B0028).
 
     send({toks: lex("x.y"), last: 3, r: reading}, 0, nil, 1)[1] #=> 3
 """
@@ -2171,28 +2228,15 @@ def send(p, start, recv, i)
   if nt[0] != :ident or reserved?(p, nt[3])
     raise(:parse, "expected a method name after `.`")
   end
-  head = [["receiver", recv], ["method", leaf("identifier", nt)]]
   if tok(p, i + 2)[0] == :lparen
-    got_args = call_args(p, i + 2)
-    args = got_args[0]
-    j = got_args[1]
-    anchor = if args[:anchor] == span_of(tok(p, i + 2))
-      span_of(dot)
-    else
-      args[:anchor]
-    end
-    [
-      node(
-        "send",
-        [start, ended(p, j)],
-        anchor,
-        concat_lists(head, [["arguments", args]])
-      ),
-      j
-    ]
-  else
-    [node("send", [start, nt[2]], span_of(dot), head), i + 2]
+    f = nt[3]
+    raise(
+      :parse,
+      "`x.#{f}(…)` reads two ways, so it is refused (B0028): write `#{f}(x, …)` or `(x.#{f})(…)`"
+    )
   end
+  head = [["receiver", recv], ["method", leaf("identifier", nt)]]
+  [node("send", [start, nt[2]], span_of(dot), head), i + 2]
 end
 
 @doc """
@@ -5159,15 +5203,15 @@ test "parse reads calls, maps, lists, indexes and sends with blue's spans", {
       ["list"],
       ["list", 1, 2]
     ]
-  assert read(["x[:k]", "x[0]", "x.y", "x.y(1)", "x.y(*z)"]) ==
+  assert read(["x[:k]", "x[0]", "x.y", "(x.y)(1)", "(x.y)(*z)"]) ==
     [
       %w[get x k],
       ["nth", 0, "x"],
       %w[blue-field x y],
-      ["y", "x", 1],
-      %w[apply y x z]
+      [%w[blue-field x y], 1],
+      ["apply", %w[blue-field x y], "z"]
     ]
-  assert parse("x.y(*z)")[0][3][0] == [4, 5, :sym, "apply"]
+  assert (parse("x.y(1)") rescue :refused) == :refused
   assert parse("{a: 1, **m}")[0][3][1] ==
     [1, 5, :list, [[1, 3, :sym, "hash-map"], [1, 3, :kw, "a"], [4, 5, :int, 1]]]
 end
