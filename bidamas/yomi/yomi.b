@@ -5347,6 +5347,23 @@ test "parse reads defs, typed signatures, docs and strings", {kind: :unit}
   assert parse(join_lines(["@doc #{q3}", "d", q3, "x = 1"]))[0][0] == 0
 end
 
+test "parse drops a waiver and gives its form the waiver's start", {kind: :unit}
+  read = (lines) -> map(spanless, parse(join_lines(lines)))
+  q3 = "\"\"\""
+  assert read(["@waive B0002, \"r\"", "x = 1"]) == [["define", "x", 1]]
+  assert parse(join_lines(["y = 2", "@waive B0002, \"r\"", "x = 1"]))[1][0] == 6
+  assert read(
+    ["@waive B0002, \"r\", \"2027-01-01\"", "@waive B0003, \"s\"", "x = 1"]
+  ) == [["define", "x", 1]]
+  assert read(["@waive B0002, \"r\"", "@doc #{q3}", "d", q3, "def f", "end"]) ==
+    [["define", ["f"], nil]]
+  refused = (lines) -> kyohi::raised(() -> parse(join_lines(lines)))
+  assert refused(["@waive B0002, \"r\""]) == :parse
+  assert refused(["@waive \"r\"", "x = 1"]) == :parse
+  assert refused(["@waive B0002", "x = 1"]) == :parse
+  assert refused(["@waive B0002, 1", "x = 1"]) == :parse
+end
+
 test "parse reads tests, asserts and their declarations as blue does", {
   kind: :unit
 }
