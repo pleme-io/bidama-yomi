@@ -5414,6 +5414,23 @@ test "parse reads defs, typed signatures, docs and strings", {kind: :unit}
   assert parse(join_lines(["@doc #{q3}", "d", q3, "x = 1"]))[0][0] == 0
 end
 
+test "each attribute reader hands back where it stopped, or refuses", {
+  kind: :unit
+}
+  held = fn(source)
+    toks = lex(source)
+    {toks:, last: length(toks) - 1, r: reading}
+  end
+  audit = held(join_lines(["@proof :audit", "x = 1"]))
+  assert proved(audit, 0, true)[1] == 6
+  assert kyohi::raised(() -> proved(held("@proof audit"), 0, true)) == :parse
+  waiver = held(join_lines(["@waive B0002, \"r\"", "x = 1"]))
+  assert waived(waiver, 0)[1] == 8
+  assert waive_texts(waiver, 2, 0) == 4
+  assert waive_texts(waiver, 4, 1) == 4
+  assert kyohi::raised(() -> waive_texts(waiver, 4, 0)) == :parse
+end
+
 test "parse drops a waiver and gives its form the waiver's start", {kind: :unit}
   read = (lines) -> map(spanless, parse(join_lines(lines)))
   q3 = "\"\"\""
