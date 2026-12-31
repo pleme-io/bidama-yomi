@@ -751,17 +751,23 @@ indentation taken off every line.
 
     doc_at(text_bytes("@doc \"\"\"\nhi\n\"\"\"\n"), 16, 0)[0] #=> [:doc, 0, 15, [false, "hi"]]
     doc_at(text_bytes("@waive B0002"), 12, 0)[0] #=> [:waive, 0, 6, nil]
+    doc_at(text_bytes("@proof :audit"), 13, 0)[0] #=> [:proof, 0, 6, nil]
 """
 def doc_at(b, n, start)
   we = run_end(b, n, start + 1, ident_continue?)
   word = text_of(b, start + 1, we)
-  if word == "waive"
-    return [[:waive, start, we, nil], we]
+  if word == "waive" or word == "proof"
+    kind = if word == "proof"
+      :proof
+    else
+      :waive
+    end
+    return [[kind, start, we, nil], we]
   end
   if word != "doc" and word != "moduledoc"
     raise(
       :lex,
-      "unexpected `@#{word}`: blue's attributes are `@doc`, `@moduledoc` and `@waive`"
+      "unexpected `@#{word}`: blue's attributes are `@doc`, `@moduledoc`, `@proof` and `@waive`"
     )
   end
   p = run_end(b, n, we, (c) -> c == 32 or c == 9)
@@ -1030,6 +1036,17 @@ def program(p, i, acc)
   elsif t[0] == :waive
     got_form = waived(p, j)
     program(p, got_form[1], cons(got_form[0], acc))
+  elsif t[0] == :proof
+    got_form = proved(p, j, acc == [])
+    program(
+      p,
+      got_form[1],
+      if got_form[0].nil?
+        acc
+      else
+        cons(got_form[0], acc)
+      end
+    )
   elsif t[0] == :doc
     got_form = documentation(p, j, acc == [])
     form = got_form[0]
@@ -1106,6 +1123,8 @@ def waived(p, i)
   end
   got = if nt[0] == :waive
     waived(p, k)
+  elsif nt[0] == :proof
+    proved(p, k, false)
   elsif nt[0] == :doc
     documentation(p, k, false)
   else
@@ -1115,6 +1134,54 @@ def waived(p, i)
   end
   v = got[0]
   [[t[1], v[1], v[2], v[3]], got[1]]
+end
+
+@doc """
+proved: The definition below a `@proof` attribute, as `doc::strip` leaves it:
+the attribute is dropped, and the form takes the attribute's start; nil in
+place of the form when the attribute holds the file's `@moduledoc`.
+
+    proved({toks: lex("@proof :audit\nx = 1"), last: 6, r: reading}, 0, true)[0][0] #=> 0
+"""
+def proved(p, i, opening)
+  t = tok(p, i)
+  if tok(p, i + 1)[0] != :sym
+    raise(:parse, "a proof posture is `@proof :mode`")
+  end
+  j = if tok(p, i + 2)[0] == :comma
+    if tok(p, i + 3)[0] != :str
+      raise(:parse, "a proof posture's reason is a string")
+    end
+    i + 4
+  else
+    i + 2
+  end
+  end_of_statement(p, j, [])
+  k = skip_newlines(p, j)
+  nt = tok(p, k)
+  if nt[0] == :eof or nt[0] == :proof
+    raise(:parse, "`@proof` holds the def below it, and none follows")
+  end
+  got = if nt[0] == :waive
+    waived(p, k)
+  elsif nt[0] == :doc
+    documentation(p, k, opening)
+  else
+    got_n = top_statement(p, k)
+    end_of_statement(p, got_n[1], [])
+    v = lower_one(p[:r], got_n[0])
+    if not definition?(v)
+      raise(:parse, "`@proof` holds a definition")
+    end
+    [v, got_n[1]]
+  end
+  v = got[0]
+  [
+    if v != nil
+      [t[1], v[1], v[2], v[3]]
+    end,
+    got[1]
+  ]
 end
 
 @doc """
@@ -5362,6 +5429,26 @@ test "parse drops a waiver and gives its form the waiver's start", {kind: :unit}
   assert refused(["@waive \"r\"", "x = 1"]) == :parse
   assert refused(["@waive B0002", "x = 1"]) == :parse
   assert refused(["@waive B0002, 1", "x = 1"]) == :parse
+end
+
+test "parse drops a proof posture and gives its form the posture's start", {
+  kind: :unit
+}
+  read = (lines) -> map(spanless, parse(join_lines(lines)))
+  q3 = "\"\"\""
+  assert read(["@proof :audit", "x = 1"]) == [["define", "x", 1]]
+  assert parse(join_lines(["y = 2", "@proof :off, \"r\"", "x = 1"]))[1][0] == 6
+  assert read(["@proof :audit", "@moduledoc #{q3}", "d", q3, "x = 1"]) ==
+    [["define", "x", 1]]
+  assert read(
+    ["@waive B0002, \"r\"", "@proof :audit", "@doc #{q3}", "d", q3, "x = 1"]
+  ) == [["define", "x", 1]]
+  refused = (lines) -> kyohi::raised(() -> parse(join_lines(lines)))
+  assert refused(["@proof :audit"]) == :parse
+  assert refused(["@proof audit", "x = 1"]) == :parse
+  assert refused(["@proof :audit, 1", "x = 1"]) == :parse
+  assert refused(["@proof :audit", "@proof :off", "x = 1"]) == :parse
+  assert refused(["@proof :audit", "f(1)"]) == :parse
 end
 
 test "parse reads tests, asserts and their declarations as blue does", {
